@@ -87,7 +87,11 @@ namespace Glance
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
             Topmost = true;
-            Closed += (s, e) => MemoryOptimizer.TrimMemory(force: true);
+            Closed += (s, e) =>
+            {
+                MemoryOptimizer.TrimMemory(force: true);
+                MainWindow.EnsureAllNotchesTopmost(force: true);
+            };
 
             tempIsSearchInstalled = parentIsland != null ? parentIsland.IsSearchInstalled : true;
             tempIsSearchEnabled = parentIsland != null ? parentIsland.IsSearchEnabled : true;

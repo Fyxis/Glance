@@ -16,6 +16,9 @@ namespace Glance
     {
         private static UpdateNotificationWindow activeInstance;
 
+        public static bool IsAnyVisible =>
+            activeInstance != null && activeInstance.IsLoaded && activeInstance.IsVisible;
+
         private readonly AppVersionManifest localManifest;
         private readonly AppVersionManifest remoteManifest;
         private CancellationTokenSource downloadCts;
@@ -39,7 +42,11 @@ namespace Glance
             }
 
             activeInstance = new UpdateNotificationWindow(local, remote);
-            activeInstance.Closed += (s, e) => activeInstance = null;
+            activeInstance.Closed += (s, e) =>
+            {
+                activeInstance = null;
+                MainWindow.EnsureAllNotchesTopmost(force: true);
+            };
             activeInstance.Show();
             activeInstance.Activate();
         }

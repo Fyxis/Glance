@@ -1,7 +1,7 @@
 ﻿{
-    "version":  "1.2.3",
-    "buildNumber":  20261113074053,
-    "publishedAt":  "2026-11-13 14:40:53",
+    "version":  "1.2.4",
+    "buildNumber":  20261215020639,
+    "publishedAt":  "2026-12-15 09:06:39",
     "downloadUrl":  "https://raw.githubusercontent.com/Fyxis/Glance/main/Glance.exe",
-    "releaseNotes":  "Perbaikan Terminal Launcher di Glance Search: membuka terminal interaktif lebih dulu agar banner Clink/Oh My Posh tampil di atas sebelum mengetikkan perintah."
+    "releaseNotes":  "Perbaikan Z-order Topmost: menjaga Glance tetap tampil di depan aplikasi fullscreen \u0026 maximized (Google Chrome, Discord, dll.) tanpa mencuri fokus."
 }

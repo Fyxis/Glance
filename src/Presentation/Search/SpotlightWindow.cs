@@ -444,6 +444,19 @@ namespace Glance
 
             Opacity = 0;
             Show();
+            try
+            {
+                IntPtr spotHwnd = new WindowInteropHelper(this).Handle;
+                if (spotHwnd != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(
+                        spotHwnd,
+                        NativeMethods.HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOOWNERZORDER);
+                }
+            }
+            catch { }
             Activate();
             searchInput.Focus();
 
@@ -458,6 +471,7 @@ namespace Glance
             currentMatches.Clear();
             cachedApps = null;
             MemoryOptimizer.TrimMemory(force: true);
+            MainWindow.EnsureAllNotchesTopmost(force: true);
         }
 
         private void OnSearchInputChanged(object sender, TextChangedEventArgs e)

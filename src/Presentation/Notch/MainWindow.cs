@@ -267,6 +267,20 @@ namespace Glance
         private string lastFastTimeStr = "";
         private string lastFastDateStr = "";
 
+        // Topmost Z-Order Guard (keeps Notch above maximized/fullscreen Chrome, Discord, etc.)
+        private static readonly uint CurrentProcessId = (uint)Environment.ProcessId;
+        private NativeMethods.WinEventDelegate winEventCallback;
+        private IntPtr fgEventHook = IntPtr.Zero;
+        private IntPtr moveSizeEventHook = IntPtr.Zero;
+        private IntPtr minEndEventHook = IntPtr.Zero;
+        private DispatcherTimer topmostWatchdogTimer;
+        private DispatcherTimer delayedTopmostTimer;
+        private long lastTopmostEnforceTick = 0;
+        private bool isEnforcingTopmost = false;
+        private IntPtr lastUnbeatableOccluder = IntPtr.Zero;
+        private EventHandler displaySettingsHandler;
+        private SessionSwitchEventHandler sessionSwitchHandler;
+
         // Media & Lyrics State
         private string currentTitle = "";
         private string currentArtist = "";
@@ -417,7 +431,20 @@ namespace Glance
 
             if (!IsCompanionWindow)
             {
-                SystemEvents.DisplaySettingsChanged += (s, e) => Dispatcher.Invoke(new Action(RepositionAllWindows));
+                displaySettingsHandler = (s, e) => Dispatcher.Invoke(new Action(() =>
+                {
+                    RepositionAllWindows();
+                    EnsureAllNotchesTopmost(force: true);
+                }));
+                sessionSwitchHandler = (s, e) =>
+                {
+                    if (e.Reason == SessionSwitchReason.SessionUnlock || e.Reason == SessionSwitchReason.ConsoleConnect)
+                    {
+                        Dispatcher.BeginInvoke(new Action(() => EnsureAllNotchesTopmost(force: true)));
+                    }
+                };
+                SystemEvents.DisplaySettingsChanged += displaySettingsHandler;
+                SystemEvents.SessionSwitch += sessionSwitchHandler;
             }
 
             BuildUI();
@@ -433,6 +460,10 @@ namespace Glance
             {
                 if (!IsCompanionWindow)
                 {
+                    UninstallTopmostHooksAndWatchdog();
+                    if (displaySettingsHandler != null) SystemEvents.DisplaySettingsChanged -= displaySettingsHandler;
+                    if (sessionSwitchHandler != null) SystemEvents.SessionSwitch -= sessionSwitchHandler;
+
                     try
                     {
                         IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -608,6 +639,7 @@ namespace Glance
 
                 PrimaryInstance.UpdateTrayDisplayModeMenu();
                 PrimaryInstance.SaveAppConfig();
+                EnsureAllNotchesTopmost(force: true);
             });
         }
 
@@ -632,6 +664,14 @@ namespace Glance
                     PositionOnScreen(TargetScreen);
                 }
 
+                HwndSource src = HwndSource.FromHwnd(hwnd);
+                if (src != null)
+                {
+                    src.AddHook(WndProc);
+                }
+
+                EnsureNotchTopmost(force: true);
+
                 collapseDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
                 collapseDelayTimer.Tick += (s, ev) =>
                 {
@@ -652,11 +692,7 @@ namespace Glance
 
                 if (!IsCompanionWindow)
                 {
-                    HwndSource src = HwndSource.FromHwnd(hwnd);
-                    if (src != null)
-                    {
-                        src.AddHook(WndProc);
-                    }
+                    InstallTopmostHooksAndWatchdog();
                     UpdateGlobalHotkey(HotkeyModifiers, HotkeyKey, HotkeyDisplay);
                     ApplySearchConfig(IsSearchInstalled, IsSearchEnabled);
                     NativeMethods.AddClipboardFormatListener(hwnd);
@@ -730,7 +766,14 @@ namespace Glance
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == NativeMethods.WM_HOTKEY)
+            if (msg == NativeMethods.WM_WINDOWPOSCHANGED)
+            {
+                if (!isEnforcingTopmost && (Environment.TickCount64 - lastTopmostEnforceTick) >= 80)
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => EnsureNotchTopmost(force: false)));
+                }
+            }
+            else if (!IsCompanionWindow && msg == NativeMethods.WM_HOTKEY)
             {
                 int id = wParam.ToInt32();
                 if (id == HOTKEY_ID_SPOTLIGHT)
@@ -739,7 +782,7 @@ namespace Glance
                     ToggleSpotlightSearch();
                 }
             }
-            else if (msg == NativeMethods.WM_CLIPBOARDUPDATE)
+            else if (!IsCompanionWindow && msg == NativeMethods.WM_CLIPBOARDUPDATE)
             {
                 handled = true;
                 OnClipboardTick(null, null);
@@ -765,6 +808,130 @@ namespace Glance
                 }
             }
             return IntPtr.Zero;
+        }
+
+        private void InstallTopmostHooksAndWatchdog()
+        {
+            try
+            {
+                winEventCallback = OnGlobalWinEvent;
+                uint flags = NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS;
+                fgEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                    NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero, winEventCallback, 0, 0, flags);
+                moveSizeEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_SYSTEM_MOVESIZEEND,
+                    NativeMethods.EVENT_SYSTEM_MOVESIZEEND,
+                    IntPtr.Zero, winEventCallback, 0, 0, flags);
+                minEndEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_SYSTEM_MINIMIZEEND,
+                    NativeMethods.EVENT_SYSTEM_MINIMIZEEND,
+                    IntPtr.Zero, winEventCallback, 0, 0, flags);
+            }
+            catch { }
+
+            delayedTopmostTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+            delayedTopmostTimer.Tick += (s, e) =>
+            {
+                delayedTopmostTimer.Stop();
+                EnsureAllNotchesTopmost(force: false);
+            };
+
+            topmostWatchdogTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            topmostWatchdogTimer.Tick += (s, e) => EnsureAllNotchesTopmost(force: false);
+            topmostWatchdogTimer.Start();
+        }
+
+        private void UninstallTopmostHooksAndWatchdog()
+        {
+            try { topmostWatchdogTimer?.Stop(); } catch { }
+            try { delayedTopmostTimer?.Stop(); } catch { }
+
+            if (fgEventHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(fgEventHook); fgEventHook = IntPtr.Zero; }
+            if (moveSizeEventHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(moveSizeEventHook); moveSizeEventHook = IntPtr.Zero; }
+            if (minEndEventHook != IntPtr.Zero) { NativeMethods.UnhookWinEvent(minEndEventHook); minEndEventHook = IntPtr.Zero; }
+        }
+
+        private void OnGlobalWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            lastUnbeatableOccluder = IntPtr.Zero;
+            if (CompanionInstance != null) CompanionInstance.lastUnbeatableOccluder = IntPtr.Zero;
+
+            EnsureAllNotchesTopmost(force: false);
+            if (delayedTopmostTimer != null)
+            {
+                delayedTopmostTimer.Stop();
+                delayedTopmostTimer.Start();
+            }
+        }
+
+        private bool IsOwnOverlayActive()
+        {
+            if (spotlightWin != null && spotlightWin.IsVisible) return true;
+            if (activeSettingsWin != null && activeSettingsWin.IsLoaded && activeSettingsWin.IsVisible) return true;
+            if (UpdateNotificationWindow.IsAnyVisible) return true;
+            if (trayIcon?.ContextMenuStrip != null && trayIcon.ContextMenuStrip.Visible) return true;
+            return false;
+        }
+
+        private int GetVisibleNotchHeightPx()
+        {
+            double dpiScaleY = 1.0;
+            try
+            {
+                PresentationSource source = PresentationSource.FromVisual(this);
+                if (source != null && source.CompositionTarget != null)
+                {
+                    dpiScaleY = source.CompositionTarget.TransformToDevice.M22;
+                }
+            }
+            catch { }
+            double dipHeight = isExpanded ? 245.0 : 52.0;
+            return (int)Math.Ceiling(dipHeight * dpiScaleY);
+        }
+
+        public void EnsureNotchTopmost(bool force = false)
+        {
+            if (isEnforcingTopmost || !IsVisible) return;
+            if (PrimaryInstance != null && PrimaryInstance.IsOwnOverlayActive()) return;
+
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            isEnforcingTopmost = true;
+            try
+            {
+                if (force) lastUnbeatableOccluder = IntPtr.Zero;
+                lastUnbeatableOccluder = TopmostEnforcer.EnforceTopmost(
+                    hwnd,
+                    GetVisibleNotchHeightPx(),
+                    CurrentProcessId,
+                    force,
+                    lastUnbeatableOccluder);
+                lastTopmostEnforceTick = Environment.TickCount64;
+            }
+            catch { }
+            finally
+            {
+                isEnforcingTopmost = false;
+            }
+        }
+
+        public static void EnsureAllNotchesTopmost(bool force = false)
+        {
+            PrimaryInstance?.EnsureNotchTopmost(force);
+            if (CompanionInstance != null && CompanionInstance.IsVisible)
+            {
+                CompanionInstance.EnsureNotchTopmost(force);
+            }
         }
 
         public void ApplySearchConfig(bool isInstalled, bool isEnabled)
